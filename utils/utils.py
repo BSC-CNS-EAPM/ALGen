@@ -477,10 +477,11 @@ def filter_3_more_fused_rings(mol):
     else:
         return mol
 
-def filter_3_more_fused_or_partitioned_rings(mol):
+def filter_n_more_fused_or_partitioned_rings(mol, min_cycles=4):
     """
     Keep the molecule (return mol) unless any fused ring system
-    has 3 or more independent cycles (true tricyclic or higher).
+    has min_cycles or more independent cycles (min_cycles=3 rejects
+    tricyclic or higher, min_cycles=4 tetracyclic or higher).
     This function removes composite/perimeter rings before analysis.
     """
     from itertools import combinations
@@ -533,7 +534,7 @@ def filter_3_more_fused_or_partitioned_rings(mol):
             components.append(comp)
 
     # --- 4) For each fused component compute the cycle rank (true independent cycles)
-    # If any component has cycle_rank >= 3, reject molecule.
+    # If any component has cycle_rank >= min_cycles, reject molecule.
     for comp in components:
         union_atoms = set().union(*[filtered_rings[i] for i in comp])
 
@@ -563,10 +564,10 @@ def filter_3_more_fused_or_partitioned_rings(mol):
                         stack.extend(adj[n] - visited_atoms)
 
         cycle_rank = E - V + C
-        if cycle_rank >= 3:
+        if cycle_rank >= min_cycles:
             return None
 
-    # If we got here, no fused component has >=3 independent cycles -> keep
+    # If we got here, no fused component has >=min_cycles independent cycles -> keep
     return mol
 
 def filter_3_4_rings_fused(mol):
@@ -784,18 +785,18 @@ def apply_structural_filters(df):
     df.dropna(subset=['mols'], inplace=True)  
     df['mols'] = df['mols'].apply(filter_rings_8_atoms)
     df.dropna(subset=['mols'], inplace=True)
-    df['mols'] = df['mols'].apply(filter_3_more_fused_or_partitioned_rings)
+    df['mols'] = df['mols'].apply(filter_n_more_fused_or_partitioned_rings, min_cycles=4)
     df.dropna(subset=['mols'], inplace=True)
-    df['mols'] = df['mols'].apply(filter_3_4_rings_fused)
-    df.dropna(subset=['mols'], inplace=True)
+    # df['mols'] = df['mols'].apply(filter_3_4_rings_fused)
+    # df.dropna(subset=['mols'], inplace=True)
     df['mols'] = df['mols'].apply(filter_4_ring_with_substitutions)
     df.dropna(subset=['mols'], inplace=True)
     df['mols'] = df['mols'].apply(filter_more_than_2_7rings)
     df.dropna(subset=['mols'], inplace=True)
-    df['mols'] = df['mols'].apply(filter_consecutive_nitrogens_ring)
-    df.dropna(subset=['mols'], inplace=True)
-    df['mols'] = df['mols'].apply(filter_more_than_4_chiral_centers)
-    df.dropna(subset=['mols'], inplace=True)
+    # df['mols'] = df['mols'].apply(filter_consecutive_nitrogens_ring)
+    # df.dropna(subset=['mols'], inplace=True)
+    # df['mols'] = df['mols'].apply(filter_more_than_4_chiral_centers) 
+    # df.dropna(subset=['mols'], inplace=True)
     df['mols'] = df['mols'].apply(filter_manual_SMARTS_pattens)
     df.dropna(subset=['mols'], inplace=True)
     
@@ -831,53 +832,76 @@ def apply_trifurcated_filter(df, min_branch_size=3, exclude_rings=True):
 # ── Zwitterion endpoint filter ────────────────────────────────────────────────
 
 _ZW_ACIDIC_PATS = [
-    (Chem.MolFromSmarts("[CX3](=O)[OH1]"), 2),                    # COOH
-    (Chem.MolFromSmarts("S(=O)(=O)[OH1]"), 3),                    # SO3H
-    (Chem.MolFromSmarts("P(=O)([OH1])[OH1]"), 2),                 # PO3H2
-    (Chem.MolFromSmarts("P(=O)([OH1])[O]"), 2),                   # PO3H
-    (Chem.MolFromSmarts("c1[nH]nnn1"), 1),                        # tetrazole
-    (Chem.MolFromSmarts("[S](=O)([OH])"), 2),                     # sulfinic acid (SO2H)
-    (Chem.MolFromSmarts("[c][OX2H]"), 1),                         # phenol
-    (Chem.MolFromSmarts("[#16X2H]"), 0),                          # thiol
-    (Chem.MolFromSmarts("P(=O)([OX2H])[OX2][#6]"), 2),            # phosphonate monoester
-    (Chem.MolFromSmarts("S(=O)(=O)[NH]"), 3),                     # sulfonamide
-    (Chem.MolFromSmarts("[NX3H][CX3](=O)[#6][CX3](=O)"), 0),     # imide
+    (Chem.MolFromSmarts("[CX3](=O)[OX2H1,OX1-]"), 2),             # carboxyl / carboxylate
+    (Chem.MolFromSmarts("c1[nH,n-]nnn1"), 1),                     # tetrazole / tetrazolate
+    (Chem.MolFromSmarts("S(=O)(=O)[OX2H1,OX1-]"), 3),             # sulfonic / sulfonate
+    (Chem.MolFromSmarts("[CX3](=O)[NX3H1,NX2-]S(=O)=O"), 2),      # acylsulfonamide, pKa ~4.5
+    # (Chem.MolFromSmarts("S(=O)(=O)[NH]"), 3),                     # sulfonamide
+    # (Chem.MolFromSmarts("[NX3H][CX3](=O)[#6][CX3](=O)"), 0),      # imide
 ]
 
 _ZW_BASIC_PATS = [
-    (Chem.MolFromSmarts("[NX3;H2;!$(NC=O);!$(NS=O);!$(Nc);!n]"), 0),    # primary amine
-    (Chem.MolFromSmarts("[NX3;H1;!$(NC=O);!$(NS=O);!$(Nc);!n]"), 0),    # secondary amine
-    (Chem.MolFromSmarts("[NX3;H0;!$(NC=O);!$(NS=O);!n;!$(N~[a])]"), 0), # tertiary amine
-    (Chem.MolFromSmarts("NC(=N)"), 0),                            # amidine
-    (Chem.MolFromSmarts("NC(=N)N"), 0),                           # guanidine
-    (Chem.MolFromSmarts("n1ccccc1"), 0),                          # pyridine
-    (Chem.MolFromSmarts("c1ncc[nH]1"), 1),                        # imidazole
-    (Chem.MolFromSmarts("[n;!H]"), 0),                            # aromatic N (pyridine-like)
-    (Chem.MolFromSmarts("N1CCCCC1"), 0),                          # piperidine
-    (Chem.MolFromSmarts("O1CCNCC1"), 0),                          # morpholine
-    (Chem.MolFromSmarts("N1CCCC1"), 0),                           # pyrrolidine
-    (Chem.MolFromSmarts("N1CCNCC1"), 0),                          # piperazine
+    (Chem.MolFromSmarts("[NX3;H2;!$(NC=O);!$(NS=O);!$(N~[a]);!n]"), 0),        # primary amine
+    (Chem.MolFromSmarts("[NX3;H1;!$(NC=O);!$(NS=O);!$(N~[a]);!n]"), 0),        # secondary amine
+    (Chem.MolFromSmarts("[NX3;H0;!$(NC=O);!$(NS=O);!$(N~[a]);!n]"), 0),        # tertiary amine
+    (Chem.MolFromSmarts("[NX4+;!$([N+]C=O);!$([N+]~[a])]"), 0),                # already protonated
+    (Chem.MolFromSmarts("[NX3,NX4+;!$(NC=O)][CX3]=[NX2,NX3+]"), 0),            # amidine
+    (Chem.MolFromSmarts("[NX3,NX4+;!$(NC=O)][CX3](=[NX2,NX3+])[NX3]"), 0),     # guanidine
+    (Chem.MolFromSmarts("[NX3;H1,H2;!$(NC=O)]c1ncc[nH,nX2]1"), 0),             # 2-aminoimidazole
+    # (Chem.MolFromSmarts("[nX2;$(n1ccccc1)]"), 0),   # pyridine -- 0.6% protonated at pH 7.4
+    # Removed, with the fraction protonated at pH 7.4 in brackets:
+    #   piperidine / morpholine / pyrrolidine / piperazine ring SMARTS -- no
+    #     exclusions, so they matched N-acyl and N-aryl nitrogen. Redundant:
+    #     all four rings are still matched, by the guarded amine patterns above.
+    #   [n;!H] -- bare H means EXACTLY one H, so it admitted every
+    #     N-substituted aromatic nitrogen, tetrazole's own included.
+    #   imidazole (28%) and pyridine (0.6%) -- too weakly basic to be the
+    #     cationic centre of a zwitterion at pH 7.4.
 ]
 
-def _is_endpoint_zwitterion(mol, min_bonds, max_tip_dist):
+def _is_endpoint_zwitterion(mol, min_bonds, max_tip_dist, min_frac_reach=None):
     """Return True if mol has an acidic group and a basic group that are:
     - at least min_bonds apart from each other
-    - both within max_tip_dist bonds of a terminal (degree-1) atom
-    Uses only neutral SMARTS forms — suited for ALGen-generated SMILES."""
-    tips = set(a.GetIdx() for a in mol.GetAtoms() if a.GetDegree() == 1)
+    - if min_frac_reach is given, separated by at least that fraction of the
+      molecule's longest topological path
+    - if max_tip_dist is given, each centre within that many bonds of a
+      terminal (degree-1) atom
 
-    def tip_dist(idx):
-        if idx in tips:
-            return 0
-        others = [t for t in tips if t != idx]
-        return min(len(rdmolops.GetShortestPath(mol, idx, t)) - 1 for t in others) if others else 999
+    min_frac_reach is the endpoint criterion proper. The six zwitterionic IL-2
+    reference binders have separation EQUAL to their longest path (25/25, 26/26,
+    27/27): their charges sit at the two extreme ends. An absolute bond count
+    cannot capture that -- it penalises a small molecule for being small, and
+    admits a large branched one whose charges span only part of it.
+
+    max_tip_dist now defaults to None (no constraint). It was 2, which turned
+    out to be near-vestigial once the fraction is enforced: among molecules that
+    passed, the matched acid centre was itself a degree-1 atom in 54/54 cases
+    and the basic centre in 49/54, because a carboxylate oxygen and a primary
+    amine nitrogen are terminal by construction. What it actually did was reject
+    ring-embedded tertiary amines -- a piperidine or pyrrolidine nitrogen of
+    degree 3 sitting at the molecular extremity -- which is a topological
+    artifact rather than chemistry, and cost ~59% of the yield. It is also how
+    cetirizine and ciprofloxacin, genuine zwitterionic drugs, failed the test."""
+    # both computed only when the corresponding criterion is active
+    reach = int(Chem.GetDistanceMatrix(mol).max()) if min_frac_reach else None
+    if max_tip_dist is None:
+        def near_tip(idx):
+            return True
+    else:
+        tips = set(a.GetIdx() for a in mol.GetAtoms() if a.GetDegree() == 1)
+
+        def near_tip(idx):
+            if idx in tips:
+                return True
+            return any(len(rdmolops.GetShortestPath(mol, idx, t)) - 1 <= max_tip_dist
+                       for t in tips)
 
     for ap, ar in _ZW_ACIDIC_PATS:
         if ap is None:
             continue
         for am in mol.GetSubstructMatches(ap):
             a_idx = am[ar] if ar < len(am) else am[0]
-            if tip_dist(a_idx) > max_tip_dist:
+            if not near_tip(a_idx):
                 continue
             for bp, br in _ZW_BASIC_PATS:
                 if bp is None:
@@ -886,20 +910,24 @@ def _is_endpoint_zwitterion(mol, min_bonds, max_tip_dist):
                     b_idx = bm[br] if br < len(bm) else bm[0]
                     if a_idx == b_idx:
                         continue
-                    if tip_dist(b_idx) > max_tip_dist:
+                    if not near_tip(b_idx):
                         continue
                     d = len(rdmolops.GetShortestPath(mol, a_idx, b_idx)) - 1
-                    if d >= min_bonds:
-                        return True
+                    if d < min_bonds:
+                        continue
+                    if reach is not None and d < min_frac_reach * reach:
+                        continue
+                    return True
     return False
 
-def apply_zwitterion_filter(df, min_bonds=8, max_tip_dist=2):
+def apply_zwitterion_filter(df, min_bonds=8, max_tip_dist=None, min_frac_reach=None):
     """Keep only molecules that are endpoint zwitterions at pH 7.4:
     an acidic group (COOH/SO3H/PO3H/tetrazole) and an aliphatic amine both
     within max_tip_dist bonds of a terminal atom and min_bonds apart."""
     df['mols'] = df['smiles'].apply(lambda smi: Chem.MolFromSmiles(smi) if pd.notna(smi) else None)
     df.dropna(subset=['mols'], inplace=True)
     df['mols'] = df['mols'].apply(
-        lambda mol: mol if _is_endpoint_zwitterion(mol, min_bonds, max_tip_dist) else None)
+        lambda mol: mol if _is_endpoint_zwitterion(mol, min_bonds, max_tip_dist,
+                                                   min_frac_reach) else None)
     df.dropna(subset=['mols'], inplace=True)
     return df
