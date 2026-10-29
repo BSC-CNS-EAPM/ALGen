@@ -13,7 +13,7 @@ from data.data_processing import length_scanner, load_data, one_hot_encoder, \
     amino_to_int, protein_one_hot_encoder
 from models.generative_models import lstm_model, generate, generate_batch
 from models.generative_models_batched import generate_batch_lockstep
-from utils.utils_antitarget import apply_thresholds, selfies_one_hot_encoder, \
+from utils.utils import apply_thresholds, selfies_one_hot_encoder, \
     smiles2selfies, write_report, plot_acc_loss, compute_properties, histogram_properties, tanimoto2, \
     compute_tanimoto_init, tanimoto_many, filter_unique_molecules, apply_structural_filters, \
     apply_unwanted_substruct_filters, apply_trifurcated_filter, apply_zwitterion_filter
