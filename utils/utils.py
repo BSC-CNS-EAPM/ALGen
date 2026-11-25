@@ -923,9 +923,26 @@ _ZW_ACIDIC_PATS = [
 ]
 
 _ZW_BASIC_PATS = [
-    (Chem.MolFromSmarts("[NX3;H2;!$(NC=O);!$(NS=O);!$(N~[a]);!n]"), 0),        # primary amine
-    (Chem.MolFromSmarts("[NX3;H1;!$(NC=O);!$(NS=O);!$(N~[a]);!n]"), 0),        # secondary amine
-    (Chem.MolFromSmarts("[NX3;H0;!$(NC=O);!$(NS=O);!$(N~[a]);!n]"), 0),        # tertiary amine
+    # FIXED 2026-11-24. The three patterns below ended in "!n]", which does not
+    # constrain bond order, and NX3 counts CONNECTIONS -- so each matched the
+    # corresponding iminium as if it were an amine: [NH2+]=CH- as a primary
+    # amine, C[NH+]=C as a secondary, C[N+](C)=C as a tertiary. That matters
+    # because the molecule set is classified on Glide's Epik-ionised SMILES
+    # (compare_corrected_candidates.py), and Epik protonates a primary aldimine
+    # R-CH=NH to R-CH=[NH2+]. A primary aldimine hydrolyses to the aldehyde plus
+    # ammonia in water, so it is not a stable species at pH 7.4 and cannot be the
+    # cationic end of a zwitterion -- the same objection as the carbamate
+    # loophole fixed above on 2026-11-17. Measured on the corrected v3 pools,
+    # 5.0% of rep1 and 2.0% of rep2 reached the pool only through this match
+    # (sampled 4000 each), rising to 14.7% of a top-50-per-replicate selection,
+    # because these molecules dock well. !$([NX3]=*) rejects all three iminiums
+    # and keeps amines; amidines and guanidines are unaffected, both because
+    # they have their own patterns below and because an amidinium still matches
+    # through its neutral NH2. [NX4+] at index 3 already covers genuinely
+    # protonated amines, which are NX4 and never matched these three.
+    (Chem.MolFromSmarts("[NX3;H2;!$(NC=O);!$(NS=O);!$(N~[a]);!n;!$([NX3]=*)]"), 0),        # primary amine
+    (Chem.MolFromSmarts("[NX3;H1;!$(NC=O);!$(NS=O);!$(N~[a]);!n;!$([NX3]=*)]"), 0),        # secondary amine
+    (Chem.MolFromSmarts("[NX3;H0;!$(NC=O);!$(NS=O);!$(N~[a]);!n;!$([NX3]=*)]"), 0),        # tertiary amine
     (Chem.MolFromSmarts("[NX4+;!$([N+]C=O);!$([N+]~[a])]"), 0),                # already protonated
     (Chem.MolFromSmarts("[NX3,NX4+;!$(NC=O)][CX3]=[NX2,NX3+]"), 0),            # amidine
     (Chem.MolFromSmarts("[NX3,NX4+;!$(NC=O)][CX3](=[NX2,NX3+])[NX3]"), 0),     # guanidine
