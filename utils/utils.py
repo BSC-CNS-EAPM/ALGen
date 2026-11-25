@@ -903,7 +903,18 @@ def apply_trifurcated_filter(df, min_branch_size=3, exclude_rings=True):
 # ── Zwitterion endpoint filter ────────────────────────────────────────────────
 
 _ZW_ACIDIC_PATS = [
-    (Chem.MolFromSmarts("[CX3](=O)[OX2H1,OX1-]"), 2),             # carboxyl / carboxylate
+    # FIXED 2026-11-17. Was "[CX3](=O)[OX2H1,OX1-]", which does not require the
+    # carbonyl carbon to be carbon-bound, so it also matched a carbamic acid
+    # anion N-C(=O)[O-]. The v3 campaign optimised into that loophole: of
+    # rep2 s 53 unique molecules at docking score <= -10, 50 had NO carboxylic
+    # acid, tetrazole or sulfonate -- their only acidic match was a carbamate on
+    # a piperazine nitrogen. A free carbamate on a secondary amine decarboxylates
+    # to the amine + CO2 in water, so those are not stable species at pH 7.4.
+    # Carbamate ESTERS (R-O-C(=O)-NR2) never matched and are unaffected.
+    # The exclusion keeps real acids including amino acids and dicarboxylates,
+    # whose carboxyl carbon is bound to carbon, not nitrogen. Index stays 2:
+    # a recursive SMARTS adds no atoms.
+    (Chem.MolFromSmarts("[CX3;!$([CX3][#7])](=O)[OX2H1,OX1-]"), 2),  # carboxyl / carboxylate
     (Chem.MolFromSmarts("c1[nH,n-]nnn1"), 1),                     # tetrazole / tetrazolate
     (Chem.MolFromSmarts("S(=O)(=O)[OX2H1,OX1-]"), 3),             # sulfonic / sulfonate
     (Chem.MolFromSmarts("[CX3](=O)[NX3H1,NX2-]S(=O)=O"), 2),      # acylsulfonamide, pKa ~4.5
