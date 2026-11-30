@@ -16,4 +16,4 @@ clean:
 
 uninstall:
 	@echo "❌ Uninstalling package..."
-	pip uninstall -y ALGen-2
+	pip uninstall -y ALGen

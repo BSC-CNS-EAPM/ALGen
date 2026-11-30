@@ -5,12 +5,12 @@
 [![arXiv](https://img.shields.io/badge/arXiv-2506.15309-b31b1b.svg)](https://arxiv.org/abs/2506.15309)
 [![License](https://img.shields.io/badge/License-CC--BY--NC--SA%204.0-blue.svg)](./LICENSE)
 [![Python](https://img.shields.io/badge/Python-≥3.7-blue?logo=python)](https://www.python.org/)
-[![Last Commit](https://img.shields.io/github/last-commit/IFilella/ALGen-2)](https://github.com/IFilella/ALGen-2)
+[![Last Commit](https://img.shields.io/github/last-commit/BSC-CNS-EAPM/ALGen)](https://github.com/BSC-CNS-EAPM/ALGen)
 
 
-# ALGen-2
+# ALGen
 
-✨**ALGen**✨ is the main component of a molecular generative modeling (GM) workflow designed to generate novel chemical compounds with desired properties. ALGen encompasses the **initial stages** of the workflow illustrated in *Figure 1*, from data preprocessing through molecule generation and the implementation of the inner active learning (AL) cycles.
+**ALGen** is the main component of a molecular generative modeling (GM) workflow designed to generate novel chemical compounds with desired properties. ALGen encompasses the **initial stages** of the workflow illustrated in *Figure 1*, from data preprocessing through molecule generation and the implementation of the inner active learning (AL) cycles.
 
 The pipeline includes the following core stages:
 
@@ -36,7 +36,7 @@ For further technical details and results please refer to the [paper](#citation)
 
 
 ## Table of Contents
-- [Introduction](#algen-2) 🚀
+- [Introduction](#algen) 🚀
 - [New Features](#new-features) ⚡
 - [Installation](#installation) 🛠️
 - [Usage](#usage) 🧪
@@ -86,14 +86,17 @@ For further technical details and results please refer to the [paper](#citation)
   - **ReduceLROnPlateau** for adaptive learning-rate tuning  
   These updates improve stability and convergence on general datasets.
 
+- 💊 **AB-MPS drug-likeness metric (optional):**  
+  Adds the AbbVie Multiparametric Score (`--ab_mps`), a drug-likeness metric designed for **beyond-Rule-of-5 (bRo5)** chemical space, computed as |cLogP - 3| + nAR + nRB, where nAR is the number of aromatic rings and nRB the number of rotatable bonds. Lower scores are better, so the flag sets a **maximum**.
+
+  cLogP is used as a practical proxy for logD. AB-MPS can replace QED or be combined with it in the molecular properties filter.
+
+- ⚡ **Endpoint zwitterion filter (optional):**  
+  Keeps only molecules that behave as zwitterions at pH 7.4 (`--zw_min_dist`): an acidic group (COOH, SO3H, PO3H or tetrazole) and an aliphatic amine, both within 2 bonds of a terminal atom and at least N bonds apart from each other. A value of 8 is recommended.
+
 - 🌿 **Trifurcated molecule filter (optional):**  
   Optionally detect and select **trifurcated structures**, with configurable minimum branch counts, for specialized design workflows.
 
-- 🧬 **(FUTURE IMPLEMENTATION) High molecular weight filter:**  
-  Planned option to exclude molecules above a user-defined molecular weight threshold during filtering, helping to avoid overly large or unwieldy candidate structures.
-
-- 🧱 **(FUTURE IMPLEMENTATION) Scaffold-level similarity filtering:**  
-  Future versions may compute Tanimoto similarity based on **scaffolds rather than full molecules**, enabling greater scaffold diversity during generation.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -102,8 +105,8 @@ To install ALGen, follow these steps:
 
 1. **Clone the repository**:
     ```bash
-    git clone https://github.com/IFilella/ALGen-2
-    cd ALGen-2
+    git clone https://github.com/BSC-CNS-EAPM/ALGen
+    cd ALGen
     ```
 
 2. **Create virtual environment**:
@@ -187,6 +190,8 @@ More examples are provided in the [Examples](#examples) section.
 The behavior of ALGen is controlled via command-line arguments. 
 Below is a list of configurable parameters and their purpose:
 
+> **Note**: Enabling the inner AL cycle with `-ial` requires `-sa`, `-ta` and at least one of `-qed` or `--ab_mps`. The run exits with an error otherwise.
+
 | Argument | Description | Default |
 |----------|-------------|---------|
 | `-g`, `--general_set_smiles` | Path to the general SMILES file used for training. | *Required* |
@@ -195,13 +200,14 @@ Below is a list of configurable parameters and their purpose:
 | `-t`, `--test_size` | Proportion of the dataset to be used as the test set. | 0.1 |
 | `-b`, `--batch_size` | Number of samples per training batch. | 100 |
 | `-s`, `--sampling_temperature` | Sampling temperature during generation; controls randomness. Lower values make outputs more deterministic. | 1.2 |
-| `-q`, `--quantity` | Target amount defined by --quantity-mode (valid molecules or total attempts). | *Required* |
+| `-q`, `--quantity` | Number of molecules to sample per generation round. | *Required* |
 | `-n`, `--name` | Name of the current generative run. Used to label output files. | *Required* |
 | `-o`, `--outdir` | Path to the output directory where results will be saved. | *Required* |
 | `-pa`, `--specific_set_smiles` | Path to specific SMILES file for transfer learning. | *Optional* |
 | `-pt`, `--pretrained` | Path to a pretrained weights file to fine-tune training. | *None* |
 | `-ial`, `--inner_al` | Number of inner active learning (AL) iterations to run. | *Optional* |
 | `-qed`, `--druglikeness` | QED threshold (quantitative estimate of drug-likeness) score for generated molecules. | *Optional* |
+| `--ab_mps` | Maximum allowed AB-MPS score (AbbVie MPO for beyond-Rule-of-5 space, computed as `\|cLogP - 3\| + nAR + nRB`; lower is better). Can be used instead of or together with `-qed`. | *Optional* |
 | `-sa`, `--sascore` | Synthetic accessibility score threshold for generated molecules. | *Optional* |
 | `-ta`, `--tanimoto` | Tanimoto similarity threshold for generated molecules. | *Optional* |
 | `-tad`, `--ta_direction` | Direction of the Tanimoto threshold filter. | '<' |
@@ -209,9 +215,10 @@ Below is a list of configurable parameters and their purpose:
 | `-sub`, `--subset_optimizer` | If optimizer, try the subset where to compute Tanimoto similarity. | *Optional* |
 | `-mw`, `--molecular_weight` | Filter of molecular weight range, e.g. --mw 20 500. | *Optional* |
 | `-r`, `--restart` | Flag to restart a previously interrupted run from the last checkpoint. | *False* |
-| `-trifurcated_filter`, `--trifurcated_filter` | Apply trifurcated substructure filter, indicating the min branch size if it is applied (False or int). | *Optional* |
+| `-trifurcated_filter`, `--trifurcated_filter` | Minimum branch size for the trifurcated substructure filter. Omit to disable. | *Optional* |
+| `--zw_min_dist` | Minimum through-bond distance (in bonds) between the acidic and basic groups of the endpoint zwitterion filter. Recommended: `8`. Omit to disable. | *Optional* |
 | `-acf`, `--apply_catalog_filter` | Run the PAINS/Brenk/NIH/CHEMBL substructure filter step (skipped by default). | *Optional* |
-| `--qed_weights` | Custom QED component weights as 8 floats: `[MW, ALOGP, HBA, HBD, PSA, ROTB, AROM, ALERTS]`. Overrides the default QED weights. | *Optional* |
+| `--qed_weights` | Custom QED component weights as 8 floats in `[0, 1]`, in the order `[MW, ALOGP, HBD, HBA, PSA, ROTB, AROM, ALERTS]`. Omit to use RDKit's `weights_max`. | *Optional* |
 | `--seed` | Random seed for reproducible training/generation. Omit to allow stochastic runs. | *Optional* |
 | `--scale` | Latent space noise scale factor for generation. | 0.5 |
 | `--gen_seed` | Seed for generation only (latent noise + nucleus sampling). | *Optional* |
@@ -285,7 +292,7 @@ python generator.py \
   -ial 10 \
   -qed 0.6 \
   -sa 5 \
-  -ta 0.6
+  -ta 0.6 \
   -r
 ```
 
@@ -335,4 +342,3 @@ Affiliation: Nostrum Biodiscovery S.L.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
-##
