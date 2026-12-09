@@ -919,11 +919,12 @@ _ZW_BASIC_PATS = [
     (Chem.MolFromSmarts("[NX3;H1,H2;!$(NC=O)]c1ncc[nH,nX2]1"), 0),             # 2-aminoimidazole
 ]
 
-def _is_endpoint_zwitterion(mol, min_bonds, max_tip_dist, min_frac_reach=None):
+def _is_endpoint_zwitterion(mol, min_bonds, max_tip_dist, min_frac_reach=0.8):
     """Return True if mol has an acidic group and a basic group that are:
     - at least min_bonds apart from each other
-    - if min_frac_reach is given, separated by at least that fraction of the
-      molecule's longest topological path
+    - if min_frac_reach is not None (default 0.8, the value the v3 campaign
+      ran with), separated by at least that fraction of the molecule's
+      longest topological path; pass None to switch it off
     - if max_tip_dist is given, each centre within that many bonds of a
       terminal (degree-1) atom
 
@@ -980,7 +981,7 @@ def _is_endpoint_zwitterion(mol, min_bonds, max_tip_dist, min_frac_reach=None):
                     return True
     return False
 
-def apply_zwitterion_filter(df, min_bonds=8, max_tip_dist=None, min_frac_reach=None):
+def apply_zwitterion_filter(df, min_bonds=8, max_tip_dist=None, min_frac_reach=0.8):
     """Keep only molecules that are endpoint zwitterions at pH 7.4:
     an acidic group (COOH/SO3H/PO3H/tetrazole) and an aliphatic amine both
     within max_tip_dist bonds of a terminal atom and min_bonds apart."""
