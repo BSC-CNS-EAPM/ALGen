@@ -1,4 +1,3 @@
-import tensorflow as tf
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
@@ -151,13 +150,6 @@ def write_report(train_size, val_size, test_size, test_loss, test_acc, epochs, b
             r.write('Total execution time (s): ' + str(execution_time) + '\n')
             import time
             r.write('Total execution time (human): ' + time.strftime("%H:%M:%S", time.gmtime(execution_time)) + '\n')
-
-def to_gpu():
-    try:
-        print('Num GPUs available {}'.format(tf.config.experimental.list_physical_devices('GPU')))
-
-    except:
-        print('Tensorflow did not find any NVIDIA GPU or Tensorflow-GPU is not installed.')
 
 def plot_acc_loss(history, name, output_dir):
     fig, (axis1, axis2) = plt.subplots(nrows=1, ncols=2, figsize=(16,6))
@@ -451,22 +443,6 @@ def selfies_one_hot_encoder(selfies_set, char_alphabet):
 
     return np.array(one_hot_selfies)[:,0:-1,:], labels, np.array(one_hot_selfies)[:,1:,:]
     
-def selfies_one_hot_decoder(one_hot_selfies, alphabet_char):
-    '''
-    '''
-    
-    selfies = []
-
-    for one_hot_encoding in one_hot_selfies:
-        selfie = sf.encoding_to_selfies(encoding=one_hot_encoding,
-        vocab_itos=alphabet_char,
-        enc_type='both'
-        )
-
-        selfies.append(selfie)
-    
-    return selfies
-
 def remove_duplicates_tanimoto(set1, set2, threshold=1):
     """Remove duplicates molecules from set2 based on tanimoto similarity to
        to molecules in set1."""
