@@ -9,15 +9,21 @@ If that holds, the per-sequence RNG is wired correctly, the padding of the final
 partial batch is not leaking, and stateful rows are independent at the real
 batch size (not just at the probe's B=8).
 
-    python test_batch_invariance.py --weights <general_weights.hdf5> --max_len 171
+    python tests/check_batch_invariance.py --weights <general_weights.hdf5> --max_len 171 \
+        --quant 997 --top_p 0.95
 
-Takes a few minutes at the default quant. Exits non-zero on mismatch.
+The default --quant 37 yields only about one valid molecule, which is too few to
+compare; 997 gives ~30. Runs on CPU in about a minute. Exits non-zero on mismatch.
+Not named test_*.py on purpose: it needs weights, so `pytest` must not collect it.
 """
 import argparse
 import os
+import sys
 
 os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "2")
 os.environ.setdefault("CUDA_VISIBLE_DEVICES", "")
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import numpy as np
 from tensorflow.keras.layers import Input

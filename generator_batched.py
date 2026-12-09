@@ -88,8 +88,8 @@ def parseArg():
              "reference binders have separation equal to their longest path, i.e. fraction 1.0. "
              "Omit to use --zw_min_dist alone.")
     parser.add_argument("--zw_min_dist", required=False, type=int, default=None,
-        help="Endpoint zwitterion filter: keep only molecules with an acidic group (COOH/SO3H/PO3H/tetrazole) "
-             "and an aliphatic amine both within 2 bonds of a terminal atom and at least N bonds apart. "
+        help="Endpoint zwitterion filter: keep only molecules with an acidic group (carboxylic acid, sulfonic acid, "
+             "tetrazole, acylsulfonamide) and a basic group (aliphatic amine, amidine, guanidine) at least N bonds apart. "
              "Recommended: 8. Omit to disable.")
     parser.add_argument("-acf", "--apply_catalog_filter", required=False, action="store_true", help="Run the PAINS/Brenk/NIH/CHEMBL substructure filter step (skipped by default).")
     parser.add_argument("--seed", required=False, type=int, default=None, help="Random seed for reproducible training/generation. Omit to allow stochastic runs.")

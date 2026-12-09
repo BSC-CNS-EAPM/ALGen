@@ -890,9 +890,11 @@ def _is_endpoint_zwitterion(mol, min_bonds, max_tip_dist, min_frac_reach=0.8):
     return False
 
 def apply_zwitterion_filter(df, min_bonds=8, max_tip_dist=None, min_frac_reach=0.8):
-    """Keep only molecules that are endpoint zwitterions at pH 7.4:
-    an acidic group (COOH/SO3H/PO3H/tetrazole) and an aliphatic amine both
-    within max_tip_dist bonds of a terminal atom and min_bonds apart."""
+    """Keep only molecules that are endpoint zwitterions at pH 7.4: an acidic and a
+    basic group at least min_bonds apart and, unless min_frac_reach is None,
+    separated by at least that fraction of the longest topological path.
+    max_tip_dist (default None) additionally limits each group to within that many
+    bonds of a terminal atom."""
     df['mols'] = df['smiles'].apply(lambda smi: Chem.MolFromSmiles(smi) if pd.notna(smi) else None)
     df.dropna(subset=['mols'], inplace=True)
     df['mols'] = df['mols'].apply(
