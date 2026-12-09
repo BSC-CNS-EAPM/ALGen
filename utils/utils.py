@@ -15,7 +15,6 @@ import seaborn as sns
 import selfies as sf
 import deepsmiles as ds
 
-from collections import Counter
 
 import os
 import subprocess
@@ -510,7 +509,6 @@ def filter_rings_8_atoms(mol):
     """Filter the molecules that have rings with 8 or more atoms"""
     try:
         rings = mol.GetRingInfo().AtomRings()
-        #print(mol.GetRingInfo().NumRings())
         for ring in rings:        
             if len(ring) >= 8:
                 try:
@@ -523,30 +521,6 @@ def filter_rings_8_atoms(mol):
     except RuntimeError as e:
         print(f'Error processing molecule ring info: {e}')
         return None
-
-def filter_3_more_fused_rings(mol):
-    """Filter the molecules that have 3 or more fused rings"""
-    rings = mol.GetRingInfo().AtomRings()
-    # Flatten the list and count occurrences, then get items with count > 1
-    fused_rings_idxs =  [idx for idx, count in Counter([i for t in rings for i in t]).items() if count > 1]
-    if len(fused_rings_idxs) >= 4:
-        # Check if these idxs are in the same ring to be considered all fused together
-        intersected_rings = []
-        for i, ring1 in enumerate(rings):
-            for j, ring2 in enumerate(rings):
-                if i < j:
-                    intersection =  set(ring1).intersection(set(ring2))
-                    if len(intersection) > 1:
-                        intersected_rings.append([i, j])
-        intersected_rings_idxs = [i for t in intersected_rings for i in t]
-        unique = set(intersected_rings_idxs)
-        if len(unique) < len(intersected_rings_idxs):
-            print('3 or more fused rings found on molecule with SMILES:', Chem.MolToSmiles(mol))
-            return None
-        else:
-            return mol
-    else:
-        return mol
 
 def filter_n_more_fused_or_partitioned_rings(mol, min_cycles=4):
     """
@@ -641,19 +615,6 @@ def filter_n_more_fused_or_partitioned_rings(mol, min_cycles=4):
     # If we got here, no fused component has >=min_cycles independent cycles -> keep
     return mol
 
-def filter_3_4_rings_fused(mol):
-    """Filter the molecules that have 3 or 4-atom rings fused with other rings"""
-    rings = mol.GetRingInfo().AtomRings()
-    for ring in rings:
-        if len(ring) == 3 or len(ring) == 4:
-            other_rings = [r for r in rings if r != ring]
-            other_rings = set([i for t in other_rings for i in t])
-            fused_rings_idxs = set(ring).intersection(other_rings)
-            if len(fused_rings_idxs) > 1:
-                print('Fused 3-4-atom rings found on molecule with SMILES:', Chem.MolToSmiles(mol))
-                return None
-    return mol
-
 def filter_4_ring_with_substitutions(mol):
     """Filter the molecules that have 4-atom rings with more than 2 substitutions"""
     if not mol: return None
@@ -676,29 +637,6 @@ def filter_more_than_2_7rings(mol):
             count += 1
     if count >= 2:
         print('2 or more 7-membered rings found on molecules with SMILES:', Chem.MolToSmiles(mol))
-        return None
-    return mol
-
-def filter_consecutive_nitrogens_ring(mol):
-    """Filter the molecules that have consecutive nitrogens in a ring"""
-    rings = mol.GetRingInfo().AtomRings()
-    for ring in rings:
-        atoms = [mol.GetAtomWithIdx(i).GetSymbol() for i in ring]
-        if 'N' not in atoms: continue
-        for i in range(len(ring)-1):
-            if mol.GetAtomWithIdx(ring[i]).GetAtomicNum() == 7 and mol.GetAtomWithIdx(ring[i+1]).GetAtomicNum() == 7:
-                print('Consecutive nitrogens in a ring found on molecule with SMILES:', Chem.MolToSmiles(mol))
-                return None
-        if mol.GetAtomWithIdx(ring[0]).GetAtomicNum() == 7 and mol.GetAtomWithIdx(ring[-1]).GetAtomicNum() == 7:
-            print('Consecutive nitrogens in a ring found on molecule with SMILES:', Chem.MolToSmiles(mol))
-            return None
-    return mol
-
-def filter_more_than_4_chiral_centers(mol):
-    """Filter the molecules that have more than 4 chiral centers"""
-    chiral = Chem.FindMolChiralCenters(mol)
-    if len(chiral) > 4:
-        print('More than 4 chiral centers found on molecule with SMILES:', Chem.MolToSmiles(mol))
         return None
     return mol
 
@@ -858,16 +796,10 @@ def apply_structural_filters(df):
     df.dropna(subset=['mols'], inplace=True)
     df['mols'] = df['mols'].apply(filter_n_more_fused_or_partitioned_rings, min_cycles=4)
     df.dropna(subset=['mols'], inplace=True)
-    # df['mols'] = df['mols'].apply(filter_3_4_rings_fused)
-    # df.dropna(subset=['mols'], inplace=True)
     df['mols'] = df['mols'].apply(filter_4_ring_with_substitutions)
     df.dropna(subset=['mols'], inplace=True)
     df['mols'] = df['mols'].apply(filter_more_than_2_7rings)
     df.dropna(subset=['mols'], inplace=True)
-    # df['mols'] = df['mols'].apply(filter_consecutive_nitrogens_ring)
-    # df.dropna(subset=['mols'], inplace=True)
-    # df['mols'] = df['mols'].apply(filter_more_than_4_chiral_centers) 
-    # df.dropna(subset=['mols'], inplace=True)
     df['mols'] = df['mols'].apply(filter_manual_SMARTS_pattens)
     df.dropna(subset=['mols'], inplace=True)
     
