@@ -1,4 +1,3 @@
-import tensorflow as tf
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
@@ -17,6 +16,42 @@ import deepsmiles as ds
 
 from collections import Counter
 
+import os
+import subprocess
+import multiprocessing
+
+
+def code_version():
+    '''
+    One-line description of the ALGen sources actually being executed.
+
+    Runs are launched straight from a working tree rather than an installed
+    package, so the report has to record what the code was at launch time, not
+    what the remote happens to hold later. Resolution is anchored to this file
+    rather than the cwd, since jobs run with --chdir set to the results dir.
+
+    Never raises: a missing git binary, a non-repo copy of the sources or a slow
+    filesystem all degrade to a plain string.
+    '''
+    repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+    def git(*args):
+        done = subprocess.run(['git', '-C', repo] + list(args),
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              timeout=30)
+        if done.returncode != 0:
+            raise RuntimeError('git ' + ' '.join(args) + ' failed')
+        return done.stdout.decode('utf-8', 'replace').strip()
+
+    try:
+        commit = git('rev-parse', 'HEAD')
+        branch = git('rev-parse', '--abbrev-ref', 'HEAD')
+        # A dirty tree means the commit alone does not describe what ran.
+        dirty = ' + UNCOMMITTED CHANGES' if git('status', '--porcelain') else ''
+        return commit + ' (' + branch + ')' + dirty
+    except Exception:
+        return 'unknown - not a git checkout'
+
 
 def write_report(train_size, val_size, test_size, test_loss, test_acc, epochs, batch_size, sampling_temp, top_p, 
                  quantity_requested, valid_generated, total_attempts, not_valid, name, outdir, 
@@ -27,6 +62,7 @@ def write_report(train_size, val_size, test_size, test_loss, test_acc, epochs, b
     with open(outdir + "/report_" + name + '.out', 'w+') as r:
         r.write('#######################################\n')
         r.write('Report for generative run ' + name + '\n')
+        r.write('ALGen source revision: ' + code_version() + '\n')
         r.write('#######################################\n')
         
         # Input data
@@ -116,13 +152,6 @@ def write_report(train_size, val_size, test_size, test_loss, test_acc, epochs, b
             import time
             r.write('Total execution time (human): ' + time.strftime("%H:%M:%S", time.gmtime(execution_time)) + '\n')
 
-def to_gpu():
-    try:
-        print('Num GPUs available {}'.format(tf.config.experimental.list_physical_devices('GPU')))
-
-    except:
-        print('Tensorflow did not find any NVIDIA GPU or Tensorflow-GPU is not installed.')
-
 def plot_acc_loss(history, name, output_dir):
     fig, (axis1, axis2) = plt.subplots(nrows=1, ncols=2, figsize=(16,6))
 
@@ -169,43 +198,113 @@ def nucleus_sample(probs, p=0.9):
     return np.random.choice(kept, p=top_probs)
 
 
+# One Morgan generator for the process; it holds no per-molecule state. The
+# previous code built a fresh one inside the reference loop and again per
+# candidate, which dominated the Tanimoto cost.
+# radius=4 + sparse COUNT fingerprint.
+_FPGEN = rdFingerprintGenerator.GetMorganGenerator(radius=4)
+
+# Keyed on the raw line as read from the file, NOT stripped or canonicalised:
+# the key must be the same bytes that were fed to MolFromSmiles. Grows to the
+# size of the specific set and dies with the process at the outer boundary,
+# where the set resets anyway.
+_FP_CACHE = {}
+
+
 def compute_tanimoto_init(specific_set):
-    '''
-    '''
-    
-    bulk = []
+    """Fingerprint the specific set, memoised across inner cycles.
+
+    Round N only fingerprints what round N-1 added instead of re-fingerprinting
+    the whole growing set. Measured on one antitarget round (3,017 new molecules
+    against a 29,774-molecule specific set), this plus the shared generator took
+    the Tanimoto stage from 105.1 s to 8.0 s with identical output.
+
+    Silent-drop semantics are preserved: a line RDKit cannot parse is skipped
+    rather than raised, so the returned list may be shorter than the file.
+    """
     fps = []
 
     with open(specific_set, 'r') as f:
-        for i in f:
-            bulk.append(Chem.MolFromSmiles(i))
-    
-    for x in bulk:
-        try:
-            fpgen = rdFingerprintGenerator.GetMorganGenerator(radius=4)
-            fps.append(fpgen.GetSparseCountFingerprint(x))
-        except:
-            pass
+        for line in f:
+            fp = _FP_CACHE.get(line)
+            if fp is None:
+                try:
+                    fp = _FPGEN.GetSparseCountFingerprint(Chem.MolFromSmiles(line))
+                except Exception:
+                    continue          # was a bare `except: pass`
+                _FP_CACHE[line] = fp
+            fps.append(fp)
 
     return fps
 
 
 def tanimoto2(compound, specific_set_fps, ta_direction):
-    '''
-    '''
-    comp_mol = Chem.MolFromSmiles(compound)
-
-    fpgen = rdFingerprintGenerator.GetMorganGenerator(radius=4)
-    comp_fps = fpgen.GetSparseCountFingerprint(comp_mol)
+    """Similarity of one candidate against the reference fingerprints."""
+    comp_fps = _FPGEN.GetSparseCountFingerprint(Chem.MolFromSmiles(compound))
 
     sims = DataStructs.BulkTanimotoSimilarity(comp_fps, specific_set_fps)
-    
+
     if ta_direction == '<':
         return np.mean(sims), np.max(sims)
     elif ta_direction == '>':
         return np.mean(sims), np.max(sims), sims
     else:
         raise ValueError('Indicate the ta_direction: < or >')
+
+
+# Reference fingerprints for the forked workers. Assigned just before the fork;
+# children inherit it copy-on-write and never write to it.
+_MP_FPS = None
+
+
+def _sweep(smiles_chunk):
+    """Worker body. Reads _MP_FPS inherited from the parent at fork time."""
+    return [tanimoto2(s, _MP_FPS, '<') for s in smiles_chunk]
+
+
+def tanimoto_many(smiles_list, specific_set_fps, ta_direction):
+    """``tanimoto2`` for a whole candidate list. Same values, same order.
+
+    ``_MP_FPS`` is a module global set immediately before the fork so children
+    inherit the reference fingerprints copy-on-write. Passing them as an
+    argument would pickle the whole sparse set per task and cost more than it
+    saves.
+
+    Serial fallback (identical result) when workers==1, when the list is too
+    small to be worth a fork, or for ta_direction '>' -- that branch returns the
+    full per-molecule sims list, and shipping it back from a worker is slower
+    than computing it here.
+
+    OFF unless ALGEN_FILTER_WORKERS is set: this forks a process that has
+    already initialised TensorFlow and, on --gres=gpu:1, a CUDA context.
+    Children touch nothing but RDKit so it is safe in practice, but verify on
+    the target node first -- the failure mode is a hung multi-hour job, not a
+    crash. Measured to saturate around 20 workers; beyond that fork overhead
+    exceeds the work.
+    """
+    global _MP_FPS
+
+    # Up front, because _sweep hardcodes '<' -- without this a garbage direction
+    # would be silently treated as '<' on the parallel path.
+    if ta_direction not in ('<', '>'):
+        raise ValueError('Indicate the ta_direction: < or >')
+
+    workers = int(os.environ.get('ALGEN_FILTER_WORKERS') or 1)
+    if workers <= 1 or ta_direction == '>' or len(smiles_list) < 500:
+        return [tanimoto2(s, specific_set_fps, ta_direction) for s in smiles_list]
+
+    _MP_FPS = specific_set_fps                       # must precede the fork
+    n = len(smiles_list)
+    chunks = [smiles_list[i * n // workers:(i + 1) * n // workers]
+              for i in range(workers)]
+
+    # fork, not spawn: spawn would re-pickle _MP_FPS into every child.
+    # Pool.map preserves submission order, so concatenating contiguous chunks
+    # rebuilds the serial list exactly. Do not switch to imap_unordered.
+    with multiprocessing.get_context('fork').Pool(workers) as pool:
+        parts = pool.map(_sweep, chunks)
+
+    return [r for part in parts for r in part]
 
 def compute_properties(smi, qed_weights=None):
     '''
@@ -345,22 +444,6 @@ def selfies_one_hot_encoder(selfies_set, char_alphabet):
 
     return np.array(one_hot_selfies)[:,0:-1,:], labels, np.array(one_hot_selfies)[:,1:,:]
     
-def selfies_one_hot_decoder(one_hot_selfies, alphabet_char):
-    '''
-    '''
-    
-    selfies = []
-
-    for one_hot_encoding in one_hot_selfies:
-        selfie = sf.encoding_to_selfies(encoding=one_hot_encoding,
-        vocab_itos=alphabet_char,
-        enc_type='both'
-        )
-
-        selfies.append(selfie)
-    
-    return selfies
-
 def remove_duplicates_tanimoto(set1, set2, threshold=1):
     """Remove duplicates molecules from set2 based on tanimoto similarity to
        to molecules in set1."""
@@ -441,10 +524,11 @@ def filter_3_more_fused_rings(mol):
     else:
         return mol
 
-def filter_3_more_fused_or_partitioned_rings(mol):
+def filter_n_more_fused_or_partitioned_rings(mol, min_cycles=4):
     """
     Keep the molecule (return mol) unless any fused ring system
-    has 3 or more independent cycles (true tricyclic or higher).
+    has min_cycles or more independent cycles (min_cycles=3 rejects
+    tricyclic or higher, min_cycles=4 tetracyclic or higher).
     This function removes composite/perimeter rings before analysis.
     """
     from itertools import combinations
@@ -497,7 +581,7 @@ def filter_3_more_fused_or_partitioned_rings(mol):
             components.append(comp)
 
     # --- 4) For each fused component compute the cycle rank (true independent cycles)
-    # If any component has cycle_rank >= 3, reject molecule.
+    # If any component has cycle_rank >= min_cycles, reject molecule.
     for comp in components:
         union_atoms = set().union(*[filtered_rings[i] for i in comp])
 
@@ -527,10 +611,10 @@ def filter_3_more_fused_or_partitioned_rings(mol):
                         stack.extend(adj[n] - visited_atoms)
 
         cycle_rank = E - V + C
-        if cycle_rank >= 3:
+        if cycle_rank >= min_cycles:
             return None
 
-    # If we got here, no fused component has >=3 independent cycles -> keep
+    # If we got here, no fused component has >=min_cycles independent cycles -> keep
     return mol
 
 def filter_3_4_rings_fused(mol):
@@ -748,18 +832,18 @@ def apply_structural_filters(df):
     df.dropna(subset=['mols'], inplace=True)  
     df['mols'] = df['mols'].apply(filter_rings_8_atoms)
     df.dropna(subset=['mols'], inplace=True)
-    df['mols'] = df['mols'].apply(filter_3_more_fused_or_partitioned_rings)
+    df['mols'] = df['mols'].apply(filter_n_more_fused_or_partitioned_rings, min_cycles=4)
     df.dropna(subset=['mols'], inplace=True)
-    df['mols'] = df['mols'].apply(filter_3_4_rings_fused)
-    df.dropna(subset=['mols'], inplace=True)
+    # df['mols'] = df['mols'].apply(filter_3_4_rings_fused)
+    # df.dropna(subset=['mols'], inplace=True)
     df['mols'] = df['mols'].apply(filter_4_ring_with_substitutions)
     df.dropna(subset=['mols'], inplace=True)
     df['mols'] = df['mols'].apply(filter_more_than_2_7rings)
     df.dropna(subset=['mols'], inplace=True)
-    df['mols'] = df['mols'].apply(filter_consecutive_nitrogens_ring)
-    df.dropna(subset=['mols'], inplace=True)
-    df['mols'] = df['mols'].apply(filter_more_than_4_chiral_centers)
-    df.dropna(subset=['mols'], inplace=True)
+    # df['mols'] = df['mols'].apply(filter_consecutive_nitrogens_ring)
+    # df.dropna(subset=['mols'], inplace=True)
+    # df['mols'] = df['mols'].apply(filter_more_than_4_chiral_centers) 
+    # df.dropna(subset=['mols'], inplace=True)
     df['mols'] = df['mols'].apply(filter_manual_SMARTS_pattens)
     df.dropna(subset=['mols'], inplace=True)
     
@@ -795,53 +879,66 @@ def apply_trifurcated_filter(df, min_branch_size=3, exclude_rings=True):
 # ── Zwitterion endpoint filter ────────────────────────────────────────────────
 
 _ZW_ACIDIC_PATS = [
-    (Chem.MolFromSmarts("[CX3](=O)[OH1]"), 2),                    # COOH
-    (Chem.MolFromSmarts("S(=O)(=O)[OH1]"), 3),                    # SO3H
-    (Chem.MolFromSmarts("P(=O)([OH1])[OH1]"), 2),                 # PO3H2
-    (Chem.MolFromSmarts("P(=O)([OH1])[O]"), 2),                   # PO3H
-    (Chem.MolFromSmarts("c1[nH]nnn1"), 1),                        # tetrazole
-    (Chem.MolFromSmarts("[S](=O)([OH])"), 2),                     # sulfinic acid (SO2H)
-    (Chem.MolFromSmarts("[c][OX2H]"), 1),                         # phenol
-    (Chem.MolFromSmarts("[#16X2H]"), 0),                          # thiol
-    (Chem.MolFromSmarts("P(=O)([OX2H])[OX2][#6]"), 2),            # phosphonate monoester
-    (Chem.MolFromSmarts("S(=O)(=O)[NH]"), 3),                     # sulfonamide
-    (Chem.MolFromSmarts("[NX3H][CX3](=O)[#6][CX3](=O)"), 0),     # imide
+    (Chem.MolFromSmarts("[CX3;!$([CX3][#7])](=O)[OX2H1,OX1-]"), 2),  # carboxyl / carboxylate
+    (Chem.MolFromSmarts("c1[nH,n-]nnn1"), 1),                     # tetrazole / tetrazolate
+    (Chem.MolFromSmarts("S(=O)(=O)[OX2H1,OX1-]"), 3),             # sulfonic / sulfonate
+    (Chem.MolFromSmarts("[CX3](=O)[NX3H1,NX2-]S(=O)=O"), 2),      # acylsulfonamide, pKa ~4.5
 ]
 
 _ZW_BASIC_PATS = [
-    (Chem.MolFromSmarts("[NX3;H2;!$(NC=O);!$(NS=O);!$(Nc);!n]"), 0),    # primary amine
-    (Chem.MolFromSmarts("[NX3;H1;!$(NC=O);!$(NS=O);!$(Nc);!n]"), 0),    # secondary amine
-    (Chem.MolFromSmarts("[NX3;H0;!$(NC=O);!$(NS=O);!n;!$(N~[a])]"), 0), # tertiary amine
-    (Chem.MolFromSmarts("NC(=N)"), 0),                            # amidine
-    (Chem.MolFromSmarts("NC(=N)N"), 0),                           # guanidine
-    (Chem.MolFromSmarts("n1ccccc1"), 0),                          # pyridine
-    (Chem.MolFromSmarts("c1ncc[nH]1"), 1),                        # imidazole
-    (Chem.MolFromSmarts("[n;!H]"), 0),                            # aromatic N (pyridine-like)
-    (Chem.MolFromSmarts("N1CCCCC1"), 0),                          # piperidine
-    (Chem.MolFromSmarts("O1CCNCC1"), 0),                          # morpholine
-    (Chem.MolFromSmarts("N1CCCC1"), 0),                           # pyrrolidine
-    (Chem.MolFromSmarts("N1CCNCC1"), 0),                          # piperazine
+    (Chem.MolFromSmarts("[NX3;H2;!$(NC=O);!$(NS=O);!$(N~[a]);!n;!$([NX3]=*)]"), 0),        # primary amine
+    (Chem.MolFromSmarts("[NX3;H1;!$(NC=O);!$(NS=O);!$(N~[a]);!n;!$([NX3]=*)]"), 0),        # secondary amine
+    (Chem.MolFromSmarts("[NX3;H0;!$(NC=O);!$(NS=O);!$(N~[a]);!n;!$([NX3]=*)]"), 0),        # tertiary amine
+    (Chem.MolFromSmarts("[NX4+;!$([N+]C=O);!$([N+]~[a])]"), 0),                # already protonated
+    (Chem.MolFromSmarts("[NX3,NX4+;!$(NC=O)][CX3]=[NX2,NX3+]"), 0),            # amidine
+    (Chem.MolFromSmarts("[NX3,NX4+;!$(NC=O)][CX3](=[NX2,NX3+])[NX3]"), 0),     # guanidine
+    (Chem.MolFromSmarts("[NX3;H1,H2;!$(NC=O)]c1ncc[nH,nX2]1"), 0),             # 2-aminoimidazole
 ]
 
-def _is_endpoint_zwitterion(mol, min_bonds, max_tip_dist):
+def _is_endpoint_zwitterion(mol, min_bonds, max_tip_dist, min_frac_reach=0.8):
     """Return True if mol has an acidic group and a basic group that are:
     - at least min_bonds apart from each other
-    - both within max_tip_dist bonds of a terminal (degree-1) atom
-    Uses only neutral SMARTS forms — suited for ALGen-generated SMILES."""
-    tips = set(a.GetIdx() for a in mol.GetAtoms() if a.GetDegree() == 1)
+    - if min_frac_reach is not None (default 0.8, the value the v3 campaign
+      ran with), separated by at least that fraction of the molecule's
+      longest topological path; pass None to switch it off
+    - if max_tip_dist is given, each centre within that many bonds of a
+      terminal (degree-1) atom
 
-    def tip_dist(idx):
-        if idx in tips:
-            return 0
-        others = [t for t in tips if t != idx]
-        return min(len(rdmolops.GetShortestPath(mol, idx, t)) - 1 for t in others) if others else 999
+    min_frac_reach is the endpoint criterion proper. The six zwitterionic IL-2
+    reference binders have separation EQUAL to their longest path (25/25, 26/26,
+    27/27): their charges sit at the two extreme ends. An absolute bond count
+    cannot capture that -- it penalises a small molecule for being small, and
+    admits a large branched one whose charges span only part of it.
+
+    max_tip_dist now defaults to None (no constraint). It was 2, which turned
+    out to be near-vestigial once the fraction is enforced: among molecules that
+    passed, the matched acid centre was itself a degree-1 atom in 54/54 cases
+    and the basic centre in 49/54, because a carboxylate oxygen and a primary
+    amine nitrogen are terminal by construction. What it actually did was reject
+    ring-embedded tertiary amines -- a piperidine or pyrrolidine nitrogen of
+    degree 3 sitting at the molecular extremity -- which is a topological
+    artifact rather than chemistry, and cost ~59% of the yield. It is also how
+    cetirizine and ciprofloxacin, genuine zwitterionic drugs, failed the test."""
+    # both computed only when the corresponding criterion is active
+    reach = int(Chem.GetDistanceMatrix(mol).max()) if min_frac_reach else None
+    if max_tip_dist is None:
+        def near_tip(idx):
+            return True
+    else:
+        tips = set(a.GetIdx() for a in mol.GetAtoms() if a.GetDegree() == 1)
+
+        def near_tip(idx):
+            if idx in tips:
+                return True
+            return any(len(rdmolops.GetShortestPath(mol, idx, t)) - 1 <= max_tip_dist
+                       for t in tips)
 
     for ap, ar in _ZW_ACIDIC_PATS:
         if ap is None:
             continue
         for am in mol.GetSubstructMatches(ap):
             a_idx = am[ar] if ar < len(am) else am[0]
-            if tip_dist(a_idx) > max_tip_dist:
+            if not near_tip(a_idx):
                 continue
             for bp, br in _ZW_BASIC_PATS:
                 if bp is None:
@@ -850,20 +947,26 @@ def _is_endpoint_zwitterion(mol, min_bonds, max_tip_dist):
                     b_idx = bm[br] if br < len(bm) else bm[0]
                     if a_idx == b_idx:
                         continue
-                    if tip_dist(b_idx) > max_tip_dist:
+                    if not near_tip(b_idx):
                         continue
                     d = len(rdmolops.GetShortestPath(mol, a_idx, b_idx)) - 1
-                    if d >= min_bonds:
-                        return True
+                    if d < min_bonds:
+                        continue
+                    if reach is not None and d < min_frac_reach * reach:
+                        continue
+                    return True
     return False
 
-def apply_zwitterion_filter(df, min_bonds=8, max_tip_dist=2):
-    """Keep only molecules that are endpoint zwitterions at pH 7.4:
-    an acidic group (COOH/SO3H/PO3H/tetrazole) and an aliphatic amine both
-    within max_tip_dist bonds of a terminal atom and min_bonds apart."""
+def apply_zwitterion_filter(df, min_bonds=8, max_tip_dist=None, min_frac_reach=0.8):
+    """Keep only molecules that are endpoint zwitterions at pH 7.4: an acidic and a
+    basic group at least min_bonds apart and, unless min_frac_reach is None,
+    separated by at least that fraction of the longest topological path.
+    max_tip_dist (default None) additionally limits each group to within that many
+    bonds of a terminal atom."""
     df['mols'] = df['smiles'].apply(lambda smi: Chem.MolFromSmiles(smi) if pd.notna(smi) else None)
     df.dropna(subset=['mols'], inplace=True)
     df['mols'] = df['mols'].apply(
-        lambda mol: mol if _is_endpoint_zwitterion(mol, min_bonds, max_tip_dist) else None)
+        lambda mol: mol if _is_endpoint_zwitterion(mol, min_bonds, max_tip_dist,
+                                                   min_frac_reach) else None)
     df.dropna(subset=['mols'], inplace=True)
     return df

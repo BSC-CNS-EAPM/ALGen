@@ -41,6 +41,7 @@ For further technical details and results please refer to the [paper](#citation)
 - [Installation](#installation) 🛠️
 - [Usage](#usage) 🧪
 - [Configuration](#configuration) ⚙️
+- [Batched generator](#batched-generator) 🚄
 - [Examples](#examples) 💡
 - [License](#license) 📜
 - [Citation](#citation) 📃
@@ -222,6 +223,29 @@ Below is a list of configurable parameters and their purpose:
 | `--seed` | Random seed for reproducible training/generation. Omit to allow stochastic runs. | *Optional* |
 | `--scale` | Latent space noise scale factor for generation. | 0.5 |
 | `--gen_seed` | Seed for generation only (latent noise + nucleus sampling). | *Optional* |
+| `--zw_min_dist` | Endpoint zwitterion filter: keep only molecules with an acidic group (carboxylic acid, sulfonic acid, tetrazole, acylsulfonamide) and a basic group (aliphatic amine, amidine, guanidine) at least N bonds apart. Recommended: 8. | *Optional* |
+| `--zw_min_frac_reach` | `generator_batched.py` only. Also require the acid-base separation to be at least this fraction of the molecule's longest topological path (1.0 means the charges sit at the two extremes). The IL-2 campaigns used 0.8. If given without `--zw_min_dist`, only the fraction is applied. | *Optional* |
+<p align="right">(<a href="#readme-top">back to top</a>)</p>
+
+## Batched generator
+
+`generator_batched.py` takes the same arguments as `generator.py`, plus `--zw_min_frac_reach`. It decodes a whole batch in lockstep, one model call per timestep instead of one per token, and molecule *i* is drawn from its own random stream seeded by `(seed, i)`. The output therefore does not depend on the batch size, so the batch size can be tuned freely for speed.
+
+| Environment variable | Effect | Default |
+|----------------------|--------|---------|
+| `ALGEN_GEN_BATCH` | Number of molecules decoded together. | 500 |
+| `ALGEN_FILTER_WORKERS` | Worker processes for the Tanimoto filter. It forks a process that has already initialised TensorFlow (and a CUDA context on a GPU node); the workers only use RDKit, but check on the target node first, because the failure mode is a hung job rather than a crash. Gains level off at about 20 workers. | off |
+
+`apply_zwitterion_filter` in `utils/utils.py` defaults to `min_frac_reach=0.8`; pass `None` to turn the fraction off.
+
+To check that output really is independent of the batch size, run the check on CPU with a weights file:
+
+```bash
+python tests/check_batch_invariance.py --weights general_weights.hdf5 --max_len 171 --quant 997 --top_p 0.95
+```
+
+It decodes the same 997 attempts at batch sizes 1, 7 and 500 and exits non-zero if any molecule differs. Keep `--quant` large: the default of 37 yields about one valid molecule, too few to compare.
+
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
 ## Examples

@@ -113,12 +113,6 @@ def one_hot_encoder(smiles, max_len, num_char):
 
     return one_hot[:,0:-1,:], one_hot[:,1:,:]
 
-def one_hot_decoder(smile):
-    '''
-    Decode function based on the same rules as the encoder. For a single smile.
-    '''
-    return  "".join([int_to_smiles[str(np.argmax(char))] for char in smile])
-
 def protein_one_hot_encoder(sequences, max_len, num_char):
     '''
     Encode protein residues to 1|0 arrays of an array based on protein to int
@@ -136,13 +130,6 @@ def protein_one_hot_encoder(sequences, max_len, num_char):
             pass
 
     return one_hot[:,0:-1,:], one_hot[:,1:,:]
-
-def protein_one_hot_decoder(sequence):
-    '''
-    Decode function based on the same rules as the encoder. For a single sequence.
-    '''
-    return  "".join([int_to_amino[str(np.argmax(amino))] for amino in sequence])
-
 
 class Data_Generator(Sequence):
     '''

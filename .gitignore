@@ -3,3 +3,5 @@ models/__pycache__/
 test/
 utils/__pycache__/
 
+__pycache__/
+*.pyc
